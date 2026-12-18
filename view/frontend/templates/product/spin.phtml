@@ -1,0 +1,527 @@
+<?php
+/**
+ * Copyright © Mage2Expert. All rights reserved.
+ */
+
+/**
+ * Hyvä version of the 360° spin block. Same markup as the base template; the RequireJS loader
+ * (js/spin-init.js + js/spin-widget.js) is replaced by plain JavaScript that loads the base module's
+ * framework-free viewer (js/spin-core.js) when the shopper opens or touches the spin.
+ *
+ * @var \Magento\Framework\View\Element\Template $block
+ * @var \Magento\Framework\Escaper $escaper
+ * @var \Hyva\Theme\ViewModel\HyvaCsp $hyvaCsp
+ * @var \Mage2Expert\ProductSpin\ViewModel\SpinData $viewModel
+ */
+$viewModel = $block->getData('view_model');
+$config = $viewModel->getConfig();
+if (!$config) {
+    return;
+}
+$spin = $config['spin'];
+$mode = $config['mode'];
+$hint = $spin && count($spin['rows']) > 1 ? __('Drag to rotate and tilt') : __('Drag to rotate');
+$label = $escaper->escapeHtmlAttr(
+    __('360-degree view of %1, use left and right arrow keys to rotate', $config['productName'])
+);
+$labels = array_map('strval', [
+    'label' => __('360-degree view of %1, use left and right arrow keys to rotate'),
+    'play' => __('Play'),
+    'pause' => __('Pause'),
+    'prev' => __('Rotate left'),
+    'next' => __('Rotate right'),
+    'zoomIn' => __('Zoom in'),
+    'zoomOut' => __('Zoom out'),
+    'fullscreen' => __('Fullscreen'),
+    'exitFullscreen' => __('Exit fullscreen'),
+    'hint' => __('Drag to rotate'),
+    'hintMulti' => __('Drag to rotate and tilt'),
+    'tiltUp' => __('View from above'),
+    'tiltDown' => __('View from below'),
+    'loading' => __('Loading 360° view'),
+    'close' => __('Close'),
+]);
+$jsConfig = $config + [
+    'coreUrl' => $block->getViewFileUrl('Mage2Expert_ProductSpin::js/spin-core.js'),
+    'labels' => $labels,
+];
+?>
+<div class="m2e-spin m2e-spin--<?= $escaper->escapeHtmlAttr($mode) ?>"
+     data-role="m2e-spin"
+     hidden
+     data-m2e-spin-config="<?= $escaper->escapeHtmlAttr(json_encode($jsConfig)) ?>">
+    <?php if ($mode === 'modal'): ?>
+        <button type="button" class="btn btn-secondary m2e-spin__open" data-role="m2e-spin-open">
+            <span class="m2e-spin__icon" aria-hidden="true"></span>
+            <span><?= $escaper->escapeHtml($config['buttonLabel']) ?></span>
+        </button>
+    <?php elseif ($mode === 'below'): ?>
+        <div class="m2e-spin__placeholder" data-role="m2e-spin-placeholder" tabindex="0" role="img"
+             aria-label="<?= /* @noEscape */ $label ?>"
+             <?php if ($spin): ?>
+             style="aspect-ratio: <?= (int)$spin['width'] ?> / <?= (int)$spin['height'] ?>;"
+             <?php endif; ?>>
+            <?php if ($spin): ?>
+                <img src="<?= $escaper->escapeUrl($spin['first']) ?>"
+                     alt="<?= $escaper->escapeHtmlAttr($config['productName']) ?>"
+                     width="<?= (int)$spin['width'] ?>" height="<?= (int)$spin['height'] ?>"
+                     loading="lazy" draggable="false"/>
+            <?php endif; ?>
+            <?php if ($config['settings']['hint']): ?>
+                <span class="m2e-spin-viewer__hint" aria-hidden="true">
+                    <span class="m2e-spin-viewer__hint-badge"><?= $escaper->escapeHtml(__('360°')) ?></span>
+                    <span><?= $escaper->escapeHtml($hint) ?></span>
+                </span>
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
+</div>
+<script>
+    (() => {
+        'use strict';
+
+        const root = document.currentScript.previousElementSibling;
+        if (!root || root.dataset.role !== 'm2e-spin') {
+            return;
+        }
+        const config = JSON.parse(root.dataset.m2eSpinConfig);
+        const children = config.children || {};
+        let active = config.spin || null;
+        let corePromise = null;
+
+        const expand = (list) => {
+            const prefix = list && list[0] || '';
+            return (list && list[1] || []).map((suffix) => prefix + suffix);
+        };
+
+        const reducedMotion = () => !!(window.matchMedia
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+        // The base module's framework-free viewer, loaded on first use
+        const loadCore = () => {
+            if (window.Mage2ExpertSpin) {
+                return Promise.resolve(window.Mage2ExpertSpin);
+            }
+            if (!corePromise) {
+                corePromise = new Promise((resolve, reject) => {
+                    const script = document.createElement('script');
+                    script.src = config.coreUrl;
+                    script.async = true;
+                    script.onload = () => resolve(window.Mage2ExpertSpin);
+                    script.onerror = reject;
+                    document.head.appendChild(script);
+                });
+            }
+            return corePromise;
+        };
+
+        const viewerOptions = () => Object.assign({}, config.settings, {
+            frames: expand(active.view),
+            zoomFrames: expand(active.zoom),
+            fallbackFrames: expand(active.original),
+            rows: active.rows,
+            startRow: active.startRow || 0,
+            width: active.width,
+            height: active.height,
+            autoplay: active.autoplay,
+            fps: active.fps,
+            reverse: active.reverse,
+            label: config.labels.label.replace('%1', config.productName),
+            labels: config.labels
+        });
+
+        /**
+         * Create (or re-create for another spin) the viewer inside a container.
+         */
+        const mount = (container, callback) => loadCore().then((Spin) => {
+            if (!active || !Spin) {
+                return;
+            }
+            if (container.m2eViewer && container.m2eSpin !== active) {
+                container.m2eViewer.destroy();
+                container.m2eViewer = null;
+            }
+            if (!container.m2eViewer) {
+                container.m2eViewer = new Spin(container, viewerOptions());
+                container.m2eSpin = active;
+            }
+            container.m2eViewer.resize();
+            if (callback) {
+                callback(container.m2eViewer);
+            }
+        }).catch(() => {});
+
+        const unmount = (container) => {
+            if (container && container.m2eViewer) {
+                container.m2eViewer.destroy();
+                container.m2eViewer = null;
+                container.m2eSpin = null;
+            }
+        };
+
+        const createViewer = () => {
+            const viewer = document.createElement('div');
+            viewer.className = 'm2e-spin__viewer';
+            return viewer;
+        };
+
+        let gallery = null;
+        const modes = {};
+
+        // Below the gallery, in the gallery's own grid cell of the product page
+        const placeBelowGallery = () => {
+            if (!gallery || !gallery.contains(root)) {
+                return;
+            }
+            const wrapper = document.createElement('div');
+            wrapper.className = 'm2e-spin-media';
+            gallery.before(wrapper);
+            wrapper.append(gallery, root);
+        };
+
+        /* ---- Button + dialog ---- */
+
+        modes.modal = {
+            init() {
+                placeBelowGallery();
+                root.addEventListener('click', (event) => {
+                    if (event.target.closest('[data-role=m2e-spin-open]')) {
+                        this.open();
+                    }
+                });
+            },
+            open() {
+                if (!active) {
+                    return;
+                }
+                if (!this.dialog) {
+                    const dialog = document.createElement('dialog');
+                    const head = document.createElement('div');
+                    const title = document.createElement('h2');
+                    const close = document.createElement('button');
+
+                    dialog.className = 'm2e-spin-dialog';
+                    dialog.setAttribute('aria-label', config.buttonLabel);
+                    head.className = 'm2e-spin-dialog__head';
+                    title.className = 'm2e-spin-dialog__title';
+                    title.textContent = config.buttonLabel;
+                    close.type = 'button';
+                    close.className = 'm2e-spin-dialog__close';
+                    close.setAttribute('aria-label', config.labels.close);
+                    close.textContent = '×';
+                    close.addEventListener('click', () => dialog.close());
+                    dialog.addEventListener('click', (event) => {
+                        if (event.target === dialog) {
+                            dialog.close();
+                        }
+                    });
+                    dialog.addEventListener('close', () => {
+                        this.isOpen = false;
+                        if (this.viewer.m2eViewer) {
+                            this.viewer.m2eViewer.pause();
+                        }
+                    });
+                    head.append(title, close);
+                    this.viewer = createViewer();
+                    dialog.append(head, this.viewer);
+                    document.body.appendChild(dialog);
+                    this.dialog = dialog;
+                }
+                this.dialog.showModal();
+                this.isOpen = true;
+                mount(this.viewer, (viewer) => viewer.load());
+            },
+            refresh() {
+                if (!this.dialog) {
+                    return;
+                }
+                if (!active) {
+                    unmount(this.viewer);
+                    if (this.isOpen) {
+                        this.dialog.close();
+                    }
+                } else if (this.isOpen) {
+                    mount(this.viewer);
+                }
+            }
+        };
+
+        /* ---- Below the gallery ---- */
+
+        modes.below = {
+            init() {
+                placeBelowGallery();
+                const placeholder = root.querySelector('[data-role=m2e-spin-placeholder]');
+                if (!placeholder) {
+                    return;
+                }
+                const start = () => {
+                    ['pointerenter', 'pointerdown', 'focus', 'touchstart'].forEach((type) => {
+                        placeholder.removeEventListener(type, start);
+                    });
+                    this.mountBelow();
+                };
+                ['pointerenter', 'pointerdown', 'focus', 'touchstart'].forEach((type) => {
+                    placeholder.addEventListener(type, start, {passive: true});
+                });
+                if (active && active.autoplay && !reducedMotion() && window.IntersectionObserver) {
+                    const observer = new IntersectionObserver((entries) => {
+                        if (entries[0] && entries[0].isIntersecting) {
+                            observer.disconnect();
+                            this.mountBelow();
+                        }
+                    }, {rootMargin: '100px'});
+                    observer.observe(placeholder);
+                }
+            },
+            mountBelow() {
+                const placeholder = root.querySelector('[data-role=m2e-spin-placeholder]');
+                const hadFocus = placeholder && document.activeElement === placeholder;
+
+                if (!active) {
+                    return;
+                }
+                if (!this.viewer) {
+                    this.viewer = createViewer();
+                }
+                mount(this.viewer, (viewer) => {
+                    if (placeholder && placeholder.isConnected) {
+                        placeholder.replaceWith(this.viewer);
+                        viewer.resize();
+                    }
+                    viewer.load();
+                    if (hadFocus) {
+                        const focusable = this.viewer.querySelector('[tabindex]');
+                        if (focusable) {
+                            focusable.focus();
+                        }
+                    }
+                });
+            },
+            refresh() {
+                if (this.viewer && this.viewer.m2eViewer) {
+                    if (active) {
+                        mount(this.viewer);
+                    } else {
+                        unmount(this.viewer);
+                    }
+                    return;
+                }
+                const placeholder = root.querySelector('[data-role=m2e-spin-placeholder]');
+                if (active && placeholder) {
+                    placeholder.style.aspectRatio = active.width + ' / ' + active.height;
+                    let img = placeholder.querySelector('img');
+                    if (!img) {
+                        img = document.createElement('img');
+                        img.loading = 'lazy';
+                        img.draggable = false;
+                        img.alt = config.productName;
+                        placeholder.prepend(img);
+                    }
+                    img.src = active.first;
+                    img.width = active.width;
+                    img.height = active.height;
+                }
+            }
+        };
+
+        /* ---- Inside the Hyvä gallery: an extra pager item that shows the viewer over the main image ---- */
+
+        modes.gallery = {
+            init() {
+                this.stage = gallery && gallery.querySelector(':scope > .relative');
+                this.pager = gallery && gallery.querySelector('[data-pager]');
+                if (!this.stage) {
+                    // Theme without the Hyvä gallery: show the button instead, like the base module
+                    config.mode = 'modal';
+                    const button = document.createElement('button');
+                    const icon = document.createElement('span');
+                    const text = document.createElement('span');
+                    button.type = 'button';
+                    button.className = 'btn btn-secondary m2e-spin__open';
+                    button.dataset.role = 'm2e-spin-open';
+                    icon.className = 'm2e-spin__icon';
+                    icon.setAttribute('aria-hidden', 'true');
+                    text.textContent = config.buttonLabel;
+                    button.append(icon, text);
+                    root.appendChild(button);
+                    root.hidden = !active;
+                    modes.modal.init();
+                    return;
+                }
+
+                this.overlay = document.createElement('div');
+                this.overlay.className = 'm2e-spin-gallery-overlay';
+                this.overlay.hidden = true;
+                this.viewer = createViewer();
+                this.overlay.appendChild(this.viewer);
+                // Keep the gallery from seeing drags and clicks (which would open its lightbox)
+                ['click', 'mousedown', 'pointerdown', 'touchstart', 'keydown'].forEach((type) => {
+                    this.overlay.addEventListener(type, (event) => event.stopPropagation(), {passive: true});
+                });
+                this.stage.appendChild(this.overlay);
+
+                if (this.pager) {
+                    this.pager.addEventListener('click', (event) => {
+                        const marker = event.target.closest('a, button');
+                        if (marker && marker !== this.thumb && this.pager.contains(marker)) {
+                            this.hide(marker);
+                        }
+                    }, true);
+                }
+                gallery.querySelectorAll('[data-prev], [data-next]').forEach((button) => {
+                    button.addEventListener('click', () => this.hide(), true);
+                });
+
+                this.render();
+                if (active && config.galleryFirst) {
+                    this.show(false);
+                }
+
+                // The slider marks its current slide after it starts; keep the 360° item marked while shown
+                if (this.pager && window.MutationObserver) {
+                    new MutationObserver((records) => {
+                        if (this.overlay.hidden) {
+                            return;
+                        }
+                        records.forEach((record) => {
+                            const marker = record.target;
+                            if (marker !== this.thumb && marker.getAttribute('aria-current') === 'true') {
+                                this.previous = marker;
+                                marker.setAttribute('aria-current', 'false');
+                            }
+                        });
+                    }).observe(this.pager, {attributes: true, attributeFilter: ['aria-current'], subtree: true});
+                }
+            },
+            render() {
+                if (!this.pager) {
+                    return;
+                }
+                if (!active) {
+                    if (this.thumb) {
+                        this.thumb.remove();
+                        this.thumb = null;
+                    }
+                    return;
+                }
+                const first = expand(active.view)[active.start || 0];
+                if (!this.thumb) {
+                    const sample = this.pager.querySelector('a, button');
+                    const img = document.createElement('img');
+                    const badge = document.createElement('span');
+                    this.thumb = document.createElement('button');
+                    this.thumb.type = 'button';
+                    this.thumb.className = (sample ? sample.className : 'snap-marker') + ' m2e-spin-thumb';
+                    this.thumb.setAttribute('aria-label', config.buttonLabel);
+                    img.alt = '';
+                    img.width = sample && sample.querySelector('img') ? sample.querySelector('img').width : 100;
+                    img.height = sample && sample.querySelector('img') ? sample.querySelector('img').height : 100;
+                    img.className = sample && sample.querySelector('img') ? sample.querySelector('img').className : '';
+                    badge.className = 'm2e-spin-thumb__badge';
+                    badge.setAttribute('aria-hidden', 'true');
+                    badge.textContent = '360°';
+                    this.thumb.append(img, badge);
+                    this.thumb.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        this.show(true);
+                    });
+                    const markers = this.pager.querySelectorAll(':scope > a, :scope > button');
+                    const before = config.galleryFirst ? markers[0] : markers[1];
+                    if (before) {
+                        before.before(this.thumb);
+                    } else {
+                        this.pager.appendChild(this.thumb);
+                    }
+                }
+                this.thumb.querySelector('img').src = first;
+            },
+            show(load) {
+                if (!active) {
+                    return;
+                }
+                this.overlay.hidden = false;
+                gallery.classList.add('m2e-spin-active');
+                if (this.pager) {
+                    this.pager.querySelectorAll('[aria-current="true"]').forEach((marker) => {
+                        if (marker !== this.thumb) {
+                            this.previous = marker;
+                            marker.setAttribute('aria-current', 'false');
+                        }
+                    });
+                }
+                if (this.thumb) {
+                    this.thumb.setAttribute('aria-current', 'true');
+                }
+                // Shown on page load ("Show 360° View First"): frames load on the first hover or touch.
+                // Opened from its pager item: load right away.
+                mount(this.viewer, (viewer) => {
+                    if (load || this.left) {
+                        viewer.load();
+                    }
+                });
+            },
+            hide(marker) {
+                if (this.overlay.hidden) {
+                    return;
+                }
+                this.left = true;
+                this.overlay.hidden = true;
+                gallery.classList.remove('m2e-spin-active');
+                if (this.viewer.m2eViewer) {
+                    this.viewer.m2eViewer.pause();
+                }
+                if (this.thumb) {
+                    this.thumb.setAttribute('aria-current', 'false');
+                }
+                const current = marker || this.previous;
+                if (current && this.pager && !this.pager.querySelector('[aria-current="true"]')) {
+                    current.setAttribute('aria-current', 'true');
+                }
+            },
+            refresh() {
+                if (!this.overlay) {
+                    modes.modal.refresh();
+                    return;
+                }
+                unmount(this.viewer);
+                this.render();
+                if (!active) {
+                    this.hide();
+                } else if (!this.overlay.hidden) {
+                    mount(this.viewer, (viewer) => viewer.load());
+                }
+            }
+        };
+
+        const mode = modes[config.mode] ? config.mode : 'modal';
+        root.hidden = !active || mode === 'gallery';
+        // The gallery pager is rendered after this block
+        const start = () => {
+            gallery = document.getElementById('gallery');
+            modes[mode].init();
+        };
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', start, {once: true});
+        } else {
+            start();
+        }
+
+        /* ---- Configurable products: show the spin of the selected option ---- */
+
+        if (Object.keys(children).length) {
+            window.addEventListener('configurable-selection-changed', (event) => {
+                const id = event.detail && event.detail.productIndex;
+                const spin = id && children[id] || config.spin || null;
+                if (spin === active) {
+                    return;
+                }
+                active = spin;
+                root.hidden = !active || config.mode === 'gallery';
+                modes[config.mode] ? modes[config.mode].refresh() : modes.modal.refresh();
+            });
+        }
+    })();
+</script>
+<?php $hyvaCsp->registerInlineScript() ?>
